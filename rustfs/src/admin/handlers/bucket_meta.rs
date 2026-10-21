@@ -39,18 +39,22 @@ use http::{HeaderMap, StatusCode};
 use hyper::Method;
 use matchit::Params;
 use rustfs_config::MAX_BUCKET_METADATA_IMPORT_SIZE;
+use rustfs_gateway_types::cors_tagging::PersistedTagging as Tagging;
+use rustfs_gateway_types::persistence::{
+    PersistedBucketEncryptionConfiguration as ServerSideEncryptionConfiguration, PersistedNotificationConfiguration,
+    PersistedObjectLockConfiguration as ObjectLockConfiguration, PersistedVersioningConfiguration as VersioningConfiguration,
+};
 use rustfs_gateway_types::persistence::{PersistedLifecycleConfiguration, PersistedReplicationConfiguration};
 use rustfs_madmin::{SITE_REPL_API_VERSION, SRBucketMeta};
 use rustfs_policy::policy::{
     BucketPolicy,
     action::{Action, AdminAction},
 };
+use rustfs_s3_types::{S3Result, s3_error};
 use rustfs_utils::path::{SLASH_SEPARATOR, path_join_buf};
 use s3s::{
-    Body, S3Request, S3Response, S3Result,
-    dto::{ObjectLockConfiguration, ServerSideEncryptionConfiguration, Tagging, VersioningConfiguration},
+    Body, S3Request, S3Response,
     header::{CONTENT_DISPOSITION, CONTENT_LENGTH, CONTENT_TYPE},
-    s3_error,
 };
 use serde::Deserialize;
 use serde_urlencoded::from_bytes;
@@ -73,7 +77,7 @@ const LOG_COMPONENT_ADMIN: &str = "admin";
 const LOG_SUBSYSTEM_BUCKET_META: &str = "bucket_meta";
 const EVENT_ADMIN_BUCKET_META_STATE: &str = "admin_bucket_meta_state";
 
-fn export_internal_error(message: impl Into<String>) -> s3s::S3Error {
+fn export_internal_error(message: impl Into<String>) -> rustfs_s3_types::S3Error {
     let message = message.into();
     s3_error!(InternalError, "{message}")
 }
@@ -92,7 +96,7 @@ enum ExportConfigError {
     /// already decoded. Nothing about the stored bytes is in doubt, so the
     /// export fails closed rather than reporting healthy metadata as
     /// unreadable.
-    Internal(s3s::S3Error),
+    Internal(rustfs_s3_types::S3Error),
 }
 
 impl ExportConfigError {
@@ -166,7 +170,7 @@ async fn exported_bucket_config(bucket: &str, conf: &str) -> Result<Option<Vec<u
             let config_xml = checked_raw_xml(
                 config,
                 metadata.notification_config_xml.clone(),
-                deserialize::<s3s::dto::NotificationConfiguration>,
+                deserialize::<PersistedNotificationConfiguration>,
             )?;
             Ok(Some(config_xml))
         }
@@ -866,7 +870,7 @@ fn apply_imported_bucket_config(
 
     let store: fn(&mut BucketMetadata, Vec<u8>, OffsetDateTime) = match conf_name {
         BUCKET_NOTIFICATION_CONFIG => validated_config!(
-            deserialize::<s3s::dto::NotificationConfiguration>,
+            deserialize::<PersistedNotificationConfiguration>,
             notification_config_xml,
             notification_config_updated_at
         ),
@@ -1540,7 +1544,7 @@ mod backup_zip_compatibility_tests {
             )
             .await
             .expect_err("persisted invalid XML must not disappear from an ordinary backup");
-        assert_eq!(ordinary.code(), &s3s::S3ErrorCode::InternalError);
+        assert_eq!(ordinary.code(), &rustfs_s3_types::S3ErrorCode::InternalError);
 
         let diagnostic = ExportBucketMetadata {}
             .call(
@@ -1676,7 +1680,7 @@ mod backup_zip_compatibility_tests {
                 )
                 .await
                 .expect_err("an ordinary backup must fail rather than omit an unreadable configuration");
-            assert_eq!(*ordinary.code(), s3s::S3ErrorCode::InternalError);
+            assert_eq!(*ordinary.code(), rustfs_s3_types::S3ErrorCode::InternalError);
             assert!(
                 ordinary
                     .message()
@@ -1731,7 +1735,7 @@ mod backup_zip_compatibility_tests {
                 )
                 .await
                 .expect_err("diagnostic exports are never backups");
-            assert_eq!(*error.code(), s3s::S3ErrorCode::InvalidRequest);
+            assert_eq!(*error.code(), rustfs_s3_types::S3ErrorCode::InvalidRequest);
             assert_eq!(
                 metadata_sys::get_config_from_disk(UNREADABLE)
                     .await
@@ -1803,7 +1807,7 @@ mod backup_zip_compatibility_tests {
                 )
                 .await
                 .expect_err("non-restorable archive preflight must reject before any config write");
-            assert_eq!(*error.code(), s3s::S3ErrorCode::InvalidRequest);
+            assert_eq!(*error.code(), rustfs_s3_types::S3ErrorCode::InvalidRequest);
             assert_eq!(
                 metadata_sys::get_config_from_disk(HEALTHY)
                     .await
@@ -1853,7 +1857,7 @@ mod backup_zip_compatibility_tests {
             )
             .await
             .expect_err("complete diagnostics must still reject import");
-        assert_eq!(*error.code(), s3s::S3ErrorCode::InvalidRequest);
+        assert_eq!(*error.code(), rustfs_s3_types::S3ErrorCode::InvalidRequest);
 
         let response = ExportBucketMetadata {}
             .call(
@@ -2039,7 +2043,7 @@ mod backup_zip_compatibility_tests {
             )
             .await
             .expect_err("one unreadable configuration must fail the ordinary whole-cluster backup");
-        assert_eq!(*cluster_export.code(), s3s::S3ErrorCode::InternalError);
+        assert_eq!(*cluster_export.code(), rustfs_s3_types::S3ErrorCode::InternalError);
         assert_eq!(
             metadata_sys::get_config_from_disk(UNREADABLE_BUCKET)
                 .await
@@ -2054,7 +2058,7 @@ mod backup_zip_compatibility_tests {
 mod shared_gate_tests {
     use super::*;
     use http::Uri;
-    use s3s::S3ErrorCode;
+    use rustfs_s3_types::S3ErrorCode;
 
     fn credential_less_request(method: Method, uri: &'static str) -> S3Request<Body> {
         S3Request {
